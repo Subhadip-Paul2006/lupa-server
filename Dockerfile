@@ -3,9 +3,6 @@
 # A full JDK, not a JRE: connecting programs that already run needs the attach tools.
 FROM eclipse-temurin:21-jdk
 
-RUN apt-get update && apt-get install -y --no-install-recommends curl \
- && rm -rf /var/lib/apt/lists/*
-
 RUN groupadd --system lupa && useradd --system --gid lupa --create-home --home-dir /home/lupa lupa \
  && mkdir -p /home/lupa/data && chown -R lupa:lupa /home/lupa
 
