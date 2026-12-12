@@ -3,6 +3,9 @@
 # A full JDK, not a JRE: connecting programs that already run needs the attach tools.
 FROM eclipse-temurin:21-jdk
 
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
+ && rm -rf /var/lib/apt/lists/*
+
 RUN groupadd --system lupa && useradd --system --gid lupa --create-home --home-dir /home/lupa lupa \
  && mkdir -p /home/lupa/data && chown -R lupa:lupa /home/lupa
 
@@ -12,6 +15,9 @@ USER lupa
 WORKDIR /home/lupa
 EXPOSE 7400
 VOLUME ["/home/lupa/data"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD curl --fail --silent --show-error --max-time 3 http://127.0.0.1:7400/health || exit 1
 
 # Listens on every address inside the container; publish the port to 127.0.0.1 or put a TLS proxy in front.
 ENTRYPOINT ["java", "-jar", "/opt/lupa/lupa-server.jar", "--bind", "0.0.0.0", "--port", "7400", "--data", "/home/lupa/data"]
