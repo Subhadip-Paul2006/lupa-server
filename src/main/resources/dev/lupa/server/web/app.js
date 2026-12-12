@@ -29,6 +29,19 @@ function button(className, text, onClick) {
   return node;
 }
 
+// Keep a control's focus when live data redraws the page. Keys use meaning rather than position.
+const focusable = "button, input, select, textarea, a[href], summary, [tabindex]";
+const focusKey = (node) => node.id || node.dataset.focusKey || [node.tagName, node.className, node.getAttribute("aria-label") || node.textContent].join("|");
+function keepFocus(box, draw) {
+  const active = document.activeElement;
+  const key = box.contains(active) ? focusKey(active) : null;
+  draw();
+  if (key && !active.isConnected) {
+    const replacement = Array.from(box.querySelectorAll(focusable)).find((node) => focusKey(node) === key);
+    (replacement || (box.closest('[role="dialog"]') ? $("close-settings") : $("view"))).focus({ preventScroll: true });
+  }
+}
+
 function icon(path, box) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", box || "0 0 20 20");
@@ -236,6 +249,8 @@ async function mount() {
   }
   if (view.name === "requests") { await loadRequests(); }
   paint(true);
+  $("view").focus({ preventScroll: true });
+  document.title = "Lupa — " + (view.name === "class" ? view.className : view.name.charAt(0).toUpperCase() + view.name.slice(1));
 }
 
 async function loadClass(target) {
@@ -321,7 +336,7 @@ function paint(force) {
   const top = window.scrollY;
   // The three columns of the code page scroll on their own: keep each one where it was.
   const inner = new Map([".rail", ".mid", ".runs", ".codebox"].map((name) => [name, (box.querySelector(name === ".codebox" ? ".cls .codebox" : ".cls " + name) || {}).scrollTop || 0]));
-  box.replaceChildren(connecting() ? connectView() : view.name === "class" ? classView() : view.name === "all" ? allView() : view.name === "requests" ? requestsView() : view.name === "settings" ? settingsView() : homeView());
+  keepFocus(box, () => box.replaceChildren(connecting() ? connectView() : view.name === "class" ? classView() : view.name === "all" ? allView() : view.name === "requests" ? requestsView() : view.name === "settings" ? settingsView() : homeView()));
   window.scrollTo(0, top);
   for (const [name, offset] of inner) { const column = box.querySelector(".cls " + name); if (column && offset) { column.scrollTop = offset; } }
   // A capture on a long file: bring the line it came from into view, once per capture.
@@ -334,6 +349,10 @@ function paint(force) {
 
 // Home and All watches keep their search field while typing; only their lists are drawn again.
 function fill() {
+  keepFocus($("view"), fillLists);
+}
+
+function fillLists() {
   if (view.name === "home" && $("home-lists")) { $("home-lists").replaceWith(homeLists()); }
   if (view.name === "requests" && $("req-list")) { $("req-list").replaceWith(requestList()); }
   if (view.name === "all" && $("all-list")) { $("all-list").replaceWith(allList()); }
@@ -361,6 +380,8 @@ async function start(body, className) {
 // ---- the search box: open a class ----
 
 function finder(input, palette) {
+  palette.setAttribute("role", "region");
+  palette.setAttribute("aria-label", "Class search results");
   const close = () => palette.classList.add("hidden");
   const search = async () => {
     const typed = input.value.trim();
@@ -394,8 +415,12 @@ function finder(input, palette) {
   input.addEventListener("focus", search);
   input.addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(search, 180); });
   input.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") { close(); input.blur(); }
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
+    if (event.key === "ArrowDown") { const first = palette.querySelector("button"); if (first && !palette.classList.contains("hidden")) { event.preventDefault(); first.focus(); } }
     if (event.key === "Enter") { const first = palette.querySelector("button"); if (first) { first.click(); } }
+  });
+  palette.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); input.focus(); close(); }
   });
 }
 
@@ -698,9 +723,9 @@ function homeLists() {
       halt.disabled = !me.write;
       foot.appendChild(halt);
     }
-    grow.append(el("b", null, title(probe)), el("div", "mono", where.say || where.done ? where.text : probe["class"]), foot);
+    grow.append(button("watch-link", title(probe), () => go({ name: "class", className: probe["class"], watchId: probe.id })), el("div", "mono", where.say || where.done ? where.text : probe["class"]), foot);
     card.append(el("span", "dot " + (where.done ? "off" : kind(probe))), grow);
-    if (!where.done) { card.addEventListener("click", () => go({ name: "class", className: probe["class"], watchId: probe.id })); }
+    if (!where.done) { card.addEventListener("click", (event) => { if (!event.target.closest("button")) { go({ name: "class", className: probe["class"], watchId: probe.id }); } }); }
     watches.appendChild(card);
   }
   const total = appProbes();
@@ -785,12 +810,10 @@ function classRail() {
     const where = state(probe);
     const row = el("div", "wrow");
     row.setAttribute("aria-current", String(view.watchId === probe.id));
-    row.tabIndex = 0;
     const open = () => go({ name: "class", className: cls.name, watchId: view.watchId === probe.id ? null : probe.id });
-    row.addEventListener("click", open);
-    row.addEventListener("keydown", (event) => { if (event.key === "Enter") { open(); } });
+    row.addEventListener("click", (event) => { if (!event.target.closest("button")) { open(); } });
     const grow = el("span", "grow");
-    grow.append(el("b", null, title(probe, true)), el("small", null, counted(probe) + (mine(probe) ? "" : ", by " + probe.createdBy)));
+    grow.append(button("watch-link", title(probe, true), open), el("small", null, counted(probe) + (mine(probe) ? "" : ", by " + probe.createdBy)));
     if (where.say || where.done) { grow.appendChild(el("span", where.key === "problem" || where.key === "waiting" ? "said" : "muted", where.text)); }
     const foot = el("span", "foot");
     const halt = button("small", where.done ? "Remove" : "Stop", (event) => { event.stopPropagation(); stop(probe); });
@@ -878,7 +901,7 @@ function classMid() {
     const changed = el("span"); const sample = el("span", "chip"); sample.append(el("i", null, "name = "), "value"); changed.append(sample, "set on that line");
     legend.append(ran, changed, el("span", null, plural(run.path.length, "line") + " ran in this run."));
   } else {
-    legend.appendChild(el("span", null, "Click a line to watch it, or drag over several lines for a block."));
+    legend.appendChild(el("span", null, "Click a line or press Enter on its number to watch it. Drag, shift-click, or use Shift+Arrow Up/Down on a line number to select a block."));
   }
   mid.appendChild(legend);
   return mid;
@@ -1070,6 +1093,7 @@ function treeNode(path, name, value, depth) {
   const head = button("thead", null, () => {
     if (opened.has(key)) { opened.delete(key); } else { opened.add(key); }
     node.classList.toggle("open", opened.has(key));
+    head.setAttribute("aria-expanded", String(opened.has(key)));
   });
   const count = object ? kids.length + (object.more ? "+" : "") + " fields" : (box.map ? box.size + " entries" : box.size + " items");
   head.append(el("span", "caret", "▸"), el("span", "vk", name), el("span", "ttype", shortType(object ? object.type : box.type)), el("small", "tcount", count));
@@ -1085,6 +1109,7 @@ function treeNode(path, name, value, depth) {
   // A variable seen for the first time opens by itself if it is small; after that the person decides.
   if (!seenKeys.has(key)) { seenKeys.add(key); if (depth === 0 && kids.length <= 12) { opened.add(key); } }
   node.classList.toggle("open", opened.has(key));
+  head.setAttribute("aria-expanded", String(opened.has(key)));
   return node;
 }
 
@@ -1097,7 +1122,12 @@ function filterTree(root, query) {
     for (const child of children) {
       if (child.classList.contains("tbody")) { any = visit(child) || any; continue; }
       let own = words.every((word) => (child.dataset.hay || "").includes(word));
-      if (child.classList.contains("tn")) { own = visit(child) || own; if (own && words.length) { child.classList.add("open"); } else if (!words.length) { child.classList.toggle("open", opened.has(child.dataset.key || "")); } }
+      if (child.classList.contains("tn")) {
+        own = visit(child) || own;
+        if (own && words.length) { child.classList.add("open"); }
+        else if (!words.length) { child.classList.toggle("open", opened.has(child.dataset.key || "")); }
+        child.querySelector(".thead").setAttribute("aria-expanded", String(child.classList.contains("open")));
+      }
       child.hidden = words.length > 0 && !own;
       any = any || own;
     }
@@ -1138,7 +1168,7 @@ function inspector(probe) {
   search.type = "search"; search.placeholder = "Find a variable or a value"; search.setAttribute("aria-label", "Find a variable or a value");
   const holder = el("div", "tree");
   search.addEventListener("input", () => filterTree(holder, search.value));
-  const every = (open) => { for (const node of holder.querySelectorAll(".tn")) { node.classList.toggle("open", open); } };
+  const every = (open) => { for (const node of holder.querySelectorAll(".tn")) { node.classList.toggle("open", open); node.querySelector(".thead").setAttribute("aria-expanded", String(open)); } };
   tools.append(search, button("small", "Open all", () => every(true)), button("small", "Close all", () => every(false)));
   panel.appendChild(tools);
   const vals = [...current.frames[0].vals];
@@ -1216,7 +1246,27 @@ function codeBox(probe, run) {
     const n = line.n;
     const row = el("div", "crow" + (line.skeleton ? " skel" : ""));
     const gut = el("span", "gut");
-    const num = el("span", "num", n);
+    const num = button("num", n, (event) => {
+      sel = event.shiftKey && sel ? { from: Math.min(sel.from, n), to: Math.max(sel.to, n) } : { from: n, to: n, anchor: n };
+      paint(true);
+    });
+    num.dataset.focusKey = "line-" + n;
+    num.setAttribute("aria-label", "Select line " + n + ". Shift-click or Shift+Arrow to extend selection.");
+    num.setAttribute("aria-pressed", String(Boolean(sel) && n >= sel.from && n <= sel.to));
+    num.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") { return; }
+      event.preventDefault();
+      const index = lines.indexOf(line) + (event.key === "ArrowDown" ? 1 : -1);
+      const next = lines[index];
+      if (!next) { return; }
+      if (event.shiftKey) {
+        const anchor = sel && sel.anchor || n;
+        sel = { from: Math.min(anchor, next.n), to: Math.max(anchor, next.n), anchor: anchor };
+        paint(true);
+      }
+      const target = document.querySelector('[data-focus-key="line-' + next.n + '"]');
+      if (target) { target.focus(); }
+    });
     // The whole line is the handle: press on it to select it, drag over others or shift-click to make a block.
     row.title = "Click to watch this line; drag or shift-click to watch a block";
     row.dataset.n = String(n);
@@ -1265,6 +1315,7 @@ function codeBox(probe, run) {
             const key = n + "/" + change.name;
             chip.classList.add("expandable");
             chip.setAttribute("role", "button");
+            chip.setAttribute("aria-expanded", String(openChips.has(key)));
             chip.tabIndex = 0;
             chip.title = "Click to see every field";
             const toggle = (event) => { event.stopPropagation(); if (openChips.has(key)) { openChips.delete(key); } else { openChips.add(key); } paint(true); };
@@ -1571,7 +1622,7 @@ function allList() {
       check.type = "checkbox"; check.checked = all.picked.has(probe.id);
       check.setAttribute("aria-label", "Select " + title(probe));
       check.addEventListener("change", () => { if (check.checked) { all.picked.add(probe.id); } else { all.picked.delete(probe.id); } paint(); });
-      const name2 = el("span", "t", title(probe));
+      const name2 = button("t watch-link", title(probe));
       if (where.say || where.done) { name2.appendChild(el("small", where.key === "problem" ? "bad" : null, where.text)); }
       name2.addEventListener("click", () => go({ name: "class", className: probe["class"], watchId: probe.id }));
       const st = el("span", "st");
@@ -1991,11 +2042,9 @@ function requestList() {
       group.append(el("b", null, today ? "Today" : label), el("span", "muted", today ? label + ", " + plural(same, "request") : plural(same, "request")));
       box.appendChild(group);
     }
-    const row = el("div", "arow rrow");
-    row.tabIndex = 0;
+    const row = button("arow rrow");
     const open = () => openRequest(request);
     row.addEventListener("click", open);
-    row.addEventListener("keydown", (event) => { if (event.key === "Enter") { open(); } });
     const when = el("span");
     when.append(el("b", "mono", clock(request.time)), el("small", "muted", ago(request.time)));
     const what = el("span", "t");
@@ -2295,7 +2344,7 @@ function requestDetail(request) {
   for (const [key, label] of [["flow", flowCount > 0 ? "Flow " + flowCount : ""], ["trace", request.trace ? "Trace" : ""], ["request", "Request"], ["response", "Response"], ["logs", "Logs" + (request.logs && request.logs.length ? " " + request.logs.length : "")], ["calls", dbCount ? "Database " + dbCount : ""], ["values", request.error ? "Values at the error" + (request.values && request.values.length ? " " + request.values.length : "") : ""], ["stack", request.error ? "Stack" : ""]]) {
     if (!label) { continue; }
     const tab = button("rtab", label, () => { reqs.tab = key; paint(true); });
-    tab.setAttribute("aria-selected", String((reqs.tab || firstTab) === key));
+    tab.setAttribute("aria-pressed", String((reqs.tab || firstTab) === key));
     tabs.appendChild(tab);
   }
   card.appendChild(tabs);
@@ -2355,6 +2404,7 @@ function requestDetail(request) {
       }
       bar.appendChild(seg);
       const find = el("input"); find.type = "search"; find.placeholder = "Search these log lines..."; find.value = reqs.logq || "";
+      find.setAttribute("aria-label", "Search these log lines");
       find.addEventListener("input", () => { reqs.logq = find.value; const holder = $("rlogs"); if (holder) { holder.replaceWith(logLines(lines)); } });
       bar.appendChild(find);
       card.append(bar, logLines(lines));
@@ -2579,7 +2629,7 @@ function settingsView() {
   const tabs = el("div", "settabs");
   for (const pair of [["masking", "What is hidden"], ["people", "People"]]) {
     const tab = button("settab", pair[1], () => { prefs.tab = pair[0]; painted = ""; paint(true); });
-    tab.setAttribute("aria-selected", String(prefs.tab === pair[0]));
+    tab.setAttribute("aria-pressed", String(prefs.tab === pair[0]));
     tabs.appendChild(tab);
   }
   head.appendChild(tabs);
@@ -2606,6 +2656,10 @@ function dline(columns, cells, head) {
 }
 
 function renderInstances() {
+  keepFocus($("apps"), renderInstanceList);
+}
+
+function renderInstanceList() {
   const box = $("apps");
   box.replaceChildren();
   if (apps.length === 0) { box.appendChild(el("div", "empty", "No application has connected yet.")); }
@@ -2630,19 +2684,27 @@ async function renderHistory() {
   }
 }
 
+let drawerOpener = null;
 function openDrawer(tab) {
+  const opening = $("drawer").classList.contains("hidden");
+  if (opening) { drawerOpener = document.activeElement; }
   drawerTab = tab || drawerTab;
   $("drawer").classList.remove("hidden");
   $("scrim").classList.remove("hidden");
-  for (const node of document.querySelectorAll(".tab")) { node.setAttribute("aria-selected", String(node.getAttribute("data-tab") === drawerTab)); }
+  for (const node of document.querySelectorAll(".tab")) { node.setAttribute("aria-pressed", String(node.getAttribute("data-tab") === drawerTab)); }
   for (const name of ["instances", "history"]) { $("pane-" + name).classList.toggle("hidden", name !== drawerTab); }
   if (drawerTab === "instances") { renderInstances(); }
   if (drawerTab === "history") { renderHistory(); }
+  for (const node of [document.querySelector(".top"), $("view"), $("status"), document.querySelector(".skip-link")]) { node.inert = true; }
+  if (opening) { $("close-settings").focus(); }
 }
 
 function closeDrawer() {
+  const wasOpen = !$("drawer").classList.contains("hidden");
   $("drawer").classList.add("hidden");
   $("scrim").classList.add("hidden");
+  for (const node of [document.querySelector(".top"), $("view"), $("status"), document.querySelector(".skip-link")]) { node.inert = false; }
+  if (wasOpen && drawerOpener && drawerOpener.isConnected) { drawerOpener.focus(); }
 }
 
 // ---- signing in and out ----
@@ -2664,6 +2726,7 @@ function signOut(message) {
   $("signin-status").textContent = message || "";
   $("password").value = "";
   $("token").value = "";
+  $("name").focus();
 }
 
 async function enter(candidate) {
@@ -2705,6 +2768,16 @@ finder($("find"), $("palette"));
 window.addEventListener("popstate", () => { if (me) { view = fromHash(); mount(); } });
 window.addEventListener("mouseup", () => { if (dragging) { dragging = false; paint(true); } });
 document.addEventListener("keydown", (event) => {
+  if (!$("drawer").classList.contains("hidden")) {
+    if (event.key === "Escape") { event.preventDefault(); closeDrawer(); return; }
+    if (event.key === "Tab") {
+      const controls = Array.from($("drawer").querySelectorAll(focusable)).filter((node) => !node.disabled && node.getClientRects().length);
+      const first = controls[0], last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    }
+    return;
+  }
   const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement ? document.activeElement.tagName : "");
   if (event.key === "/" && !typing && me) { event.preventDefault(); ($("home-find") || $("find")).focus(); }
   if (event.key === "Escape") { closeDrawer(); if (sel) { sel = null; paint(); } }

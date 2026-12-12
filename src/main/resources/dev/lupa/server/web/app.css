@@ -7,7 +7,7 @@
 :root {
   /* Ember: a plum ground. Coral is action and the path a run took, gold is a captured value,
      rose is an error. */
-  --bg: #1C0F23; --panel: #27152F; --raised: #341C3D; --line: #4A2B55; --text: #F8EEE9; --muted: #C3AAC2;
+  --bg: #1C0F23; --panel: #27152F; --raised: #341C3D; --line: #96759F; --text: #F8EEE9; --muted: #C3AAC2;
   --brand: #FF6B4A; --ink: #1C0F23; --val: #FFC857; --err: #FF5C93;
   --kw: #FF9AA8; --str: #A8E0C4; --numc: #D7B8FF; --com: #A58CA9;
   --disp: "Lupa Display", "Trebuchet MS", sans-serif; --ui: "Lupa UI", "Helvetica Neue", Arial, sans-serif;
@@ -255,7 +255,7 @@ summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px 10px 14px; border-bottom: 1px solid var(--line); }
 .tabs { display: flex; gap: 4px; }
 .tab { border: 0; color: var(--muted); }
-.tab[aria-selected="true"] { background: var(--brand); color: var(--ink); font-weight: 700; }
+.tab[aria-pressed="true"] { background: var(--brand); color: var(--ink); font-weight: 700; }
 .drawer-body { flex: 1; overflow-y: auto; padding: 18px 16px; }
 .drawer-foot { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-top: 1px solid var(--line); }
 .dline { display: grid; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
@@ -353,7 +353,7 @@ button.way.on { background: var(--brand); border-color: var(--brand); color: var
 .rerror span { font-size: 13px; }
 .rtabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
 .rtab { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 10px 14px; font-size: 14px; }
-.rtab[aria-selected="true"] { border-bottom-color: var(--brand); font-weight: 700; }
+.rtab[aria-pressed="true"] { border-bottom-color: var(--brand); font-weight: 700; }
 .note { font-size: 12.5px; color: var(--muted); padding: 8px 2px; }
 .dline.c-fact { grid-template-columns: 150px minmax(0, 1fr); }
 .dline.c-fact > * { white-space: normal; overflow-wrap: anywhere; }
@@ -475,7 +475,7 @@ button.way.on { background: var(--brand); border-color: var(--brand); color: var
 .settings h1 { font: 700 22px var(--disp); }
 .settabs { display: flex; gap: 4px; padding: 3px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--rs); }
 .settab { border: 0; padding: 6px 14px; }
-.settab[aria-selected="true"] { background: var(--raised); color: var(--val); }
+.settab[aria-pressed="true"] { background: var(--raised); color: var(--val); }
 .setpart h2 { font: 700 16px var(--disp); margin-bottom: 4px; }
 .setpart .hint { color: var(--muted); font-size: 13px; margin: 2px 0 12px; max-width: 80ch; }
 .setgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
@@ -531,3 +531,18 @@ button.way.on { background: var(--brand); border-color: var(--brand); color: var
 .chip.expandable::after { content: " ▾"; } .chip.openchip::after { content: " ▴"; }
 .branch { font: 600 11px/1 var(--mono); padding: 4px 7px; border-radius: 6px; }
 .branch.yes { background: rgba(120, 220, 150, 0.16); color: #8be0a8; } .branch.no { background: rgba(255, 255, 255, 0.08); color: var(--muted); }
+
+/* Keyboard focus must remain visible inside clipped panels and on custom controls. */
+:focus-visible, .finder input:focus-visible, .palette button:focus-visible,
+.arow.rrow:not(.head):focus-visible {
+  outline: 2px solid var(--val); outline-offset: -2px;
+}
+.skip-link { position: fixed; top: 8px; left: 8px; z-index: 100; padding: 10px; background: var(--panel); transform: translateY(-200%); }
+.skip-link:focus { transform: none; }
+.watch-link { text-align: left; padding: 2px; border: 0; font-weight: 600; }
+button.arow.rrow { width: 100%; text-align: left; border-radius: 0; }
+.crow button.num { border: 0; border-radius: 2px; }
+input::placeholder { opacity: 1; }
+.rcode { opacity: 1; color: var(--muted); }
+@media (forced-colors: active) { :focus-visible { outline-color: Highlight; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

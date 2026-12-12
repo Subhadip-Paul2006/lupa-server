@@ -1,0 +1,11 @@
+{
+  "name": "lupa-web-checks",
+  "private": true,
+  "scripts": {
+    "test:web": "playwright test"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.11.1",
+    "@playwright/test": "^1.61.1"
+  }
+}
