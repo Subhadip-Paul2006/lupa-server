@@ -4,12 +4,14 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
@@ -20,19 +22,28 @@ import dev.lupa.server.storage.JsonLines;
 /**
  * People who sign in to the web screen with a name and a password. Passwords are stored only as
  * salted PBKDF2 hashes. Signing in gives a session that lasts twelve hours; the page sends it like
- * a token. Five wrong passwords in a row lock a name for a minute. Sessions outlive a restart of the
- * server: they are kept on disk by the SHA-256 of their token, never by the token itself.
+ * a token. Five wrong passwords in a row from one address lock that name for that address for a minute,
+ * so a stranger cannot keep someone else out; thirty wrong passwords from one address, for any names,
+ * lock that address for a minute. Counters are forgotten after ten minutes. Sessions outlive a restart
+ * of the server: they are kept on disk by the SHA-256 of their token, never by the token itself.
  */
 public final class Accounts {
 
     private static final int ITERATIONS = 210_000;
     private static final long SESSION_MILLIS = 12 * 3600_000L;
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final int NAME_FAILURES = 5;
+    private static final int ADDRESS_FAILURES = 30;
+    private static final long LOCK_MILLIS = 60_000;
+    private static final long FORGET_MILLIS = 600_000;
+    private static final int MAX_COUNTERS = 10_000;
 
     private final JsonLines file;
     private final Map<String, Map<String, Object>> byName = new LinkedHashMap<>();
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
-    private final Map<String, long[]> failures = new ConcurrentHashMap<>(); // name -> {count, lockedUntil}
+    private final Map<String, long[]> failures = new HashMap<>(); // "name\naddress" or "\naddress" -> {count, lockedUntil, last}
+    private LongSupplier clock = System::currentTimeMillis;
+    private long lastSweep;
     private final String setupCode = random(9);
 
     private final JsonLines sessionFile;
@@ -142,12 +153,59 @@ public final class Accounts {
         return people;
     }
 
-    /** A new session token if the name and password are right, otherwise null. */
+    /** For tests: the time the counters go by. */
+    void useClock(LongSupplier clock) {
+        synchronized (failures) {
+            this.clock = clock;
+        }
+    }
+
+    /** How many wrong-password counters are being kept. */
+    int counters() {
+        synchronized (failures) {
+            return failures.size();
+        }
+    }
+
     String signIn(String name, String password) {
-        long now = System.currentTimeMillis();
-        long[] failed = failures.computeIfAbsent(String.valueOf(name), key -> new long[2]);
-        synchronized (failed) {
-            if (failed[1] > now) {
+        return signIn(name, password, "");
+    }
+
+    /**
+     * A new session token if the name and password are right, otherwise null. {@code address} is where the
+     * request came from: wrong passwords are counted for the name together with the address, and for the
+     * address alone, never for the name alone.
+     */
+    String signIn(String name, String password, String address) {
+        Map<String, Object> account = verified(name, password, address);
+        if (account == null) {
+            return null;
+        }
+        long now;
+        synchronized (failures) {
+            now = clock.getAsLong();
+        }
+        sessions.values().removeIf(session -> session.expires < now);
+        String token = "s_" + random(32);
+        sessions.put(key(token), new Session(user(name, account), now + SESSION_MILLIS));
+        synchronized (this) {
+            saveSessions();
+        }
+        return token;
+    }
+
+    /**
+     * The account if the name and password are right, otherwise null; wrong ones are counted and locked as in
+     * {@link #signIn}. Throws {@link IllegalArgumentException} while the name or the address is locked.
+     */
+    private Map<String, Object> verified(String name, String password, String address) {
+        String pair = String.valueOf(name) + "\n" + address;
+        String where = "\n" + address;
+        long now;
+        synchronized (failures) {
+            now = clock.getAsLong();
+            sweep(now);
+            if (locked(pair, now) || locked(where, now)) {
                 throw new IllegalArgumentException("too many wrong passwords; wait a minute and try again");
             }
         }
@@ -159,23 +217,101 @@ public final class Accounts {
         byte[] salt = account == null ? new byte[16] : Base64.getDecoder().decode(Json.string(account, "salt", ""));
         boolean right = account != null && password != null && MessageDigest.isEqual(
                 hash(password, salt).getBytes(), Json.string(account, "hash", "").getBytes());
-        synchronized (failed) {
+        synchronized (failures) {
+            now = clock.getAsLong();
             if (!right) {
-                if (++failed[0] >= 5) {
-                    failed[0] = 0;
-                    failed[1] = now + 60_000;
-                }
+                fail(pair, NAME_FAILURES, now);
+                fail(where, ADDRESS_FAILURES, now);
                 return null;
             }
-            failed[0] = 0;
+            failures.remove(pair);
         }
-        sessions.values().removeIf(session -> session.expires < now);
-        String token = "s_" + random(32);
-        sessions.put(key(token), new Session(user(name, account), now + SESSION_MILLIS));
-        synchronized (this) {
-            saveSessions();
+        return account;
+    }
+
+    /**
+     * Lets people change their own password. The current one is checked like a sign-in (so it cannot be guessed
+     * through a stolen session), the new one is stored, and every other session of that person ends; the session
+     * named by {@code keepToken} stays. Answers false if the current password is not right.
+     * Throws {@link IllegalArgumentException} with a message for the person if the new password is not acceptable.
+     */
+    boolean changeOwnPassword(String name, String current, String replacement, String keepToken, String address) {
+        checkNewPassword(replacement);
+        if (replacement.equals(current)) {
+            throw new IllegalArgumentException("the new password has to be different from the current one");
         }
-        return token;
+        if (verified(name, current, address) == null) {
+            return false;
+        }
+        return setPassword(name, replacement, keepToken == null ? null : key(keepToken));
+    }
+
+    /** An administrator sets a new password for someone; all that person's sessions end. False if there is nobody of that name. */
+    boolean setPasswordFor(String name, String replacement) {
+        checkNewPassword(replacement);
+        return setPassword(name, replacement, null);
+    }
+
+    private static void checkNewPassword(String password) {
+        if (password == null || password.length() < 8) {
+            throw new IllegalArgumentException("the password needs at least 8 characters");
+        }
+    }
+
+    private synchronized boolean setPassword(String name, String replacement, String keepKey) {
+        Map<String, Object> account = byName.get(name);
+        if (account == null) {
+            return false;
+        }
+        byte[] salt = new byte[16];
+        RANDOM.nextBytes(salt);
+        Map<String, Object> changed = new LinkedHashMap<>(account);
+        changed.put("salt", Base64.getEncoder().encodeToString(salt));
+        changed.put("hash", hash(replacement, salt));
+        byName.put(name, changed);
+        file.replace(new ArrayList<>(byName.values()));
+        sessions.entrySet().removeIf(entry -> entry.getValue().user.name.equals(name) && !entry.getKey().equals(keepKey));
+        saveSessions();
+        return true;
+    }
+
+    /** True if this is the token of a session that is open now. */
+    boolean isSession(String token) {
+        return bySession(token) != null;
+    }
+
+    private boolean locked(String key, long now) {
+        long[] tally = failures.get(key);
+        return tally != null && tally[1] > now;
+    }
+
+    private void fail(String key, int limit, long now) {
+        long[] tally = failures.computeIfAbsent(key, ignored -> new long[3]);
+        if (now - tally[2] > FORGET_MILLIS) {
+            tally[0] = 0;
+        }
+        tally[2] = now;
+        if (++tally[0] >= limit) {
+            tally[0] = 0;
+            tally[1] = now + LOCK_MILLIS;
+        }
+    }
+
+    /** Drops the counters nobody needs: no lock running and nothing wrong in the last ten minutes. */
+    private void sweep(long now) {
+        if (now - lastSweep < LOCK_MILLIS && failures.size() <= MAX_COUNTERS) {
+            return;
+        }
+        lastSweep = now;
+        failures.values().removeIf(tally -> tally[1] <= now && now - tally[2] > FORGET_MILLIS);
+        if (failures.size() > MAX_COUNTERS) {
+            // Still too many inside the window: let go of the oldest, locked or not, rather than grow.
+            List<Map.Entry<String, long[]>> oldest = new ArrayList<>(failures.entrySet());
+            oldest.sort((a, b) -> Long.compare(a.getValue()[2], b.getValue()[2]));
+            for (Map.Entry<String, long[]> entry : oldest.subList(0, failures.size() - MAX_COUNTERS)) {
+                failures.remove(entry.getKey());
+            }
+        }
     }
 
     HttpApi.User bySession(String token) {
